@@ -6,6 +6,7 @@
     "hidden": false,
     "install_msg": "🔃 __**FastUpdate**__\n```Cog installed. Run [p]update to update your cogs using this cog.\n```",
     "required_cogs": {},
+    "required_privileged_intents": {},
     "requirements": [],
     "short": "Adds an update command that is more efficient and prettier than the default, although less stable.",
     "end_user_data_statement": "This cog does not store user data.",
