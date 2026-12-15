@@ -2,13 +2,15 @@ import re
 import logging
 import asyncio
 import aiohttp
+from typing import ClassVar
 
-from agent.schema import ToolCall, Function, Parameters
+from agent.utils import add_xml_group, parse_arcenciel_image, get_cog, is_nsfw, debug
+from agent.types import ToolCall, Function, Parameters
 from agent.tools.base import ToolBase
 
 log = logging.getLogger("agent.arcenciel_images")
 
-ADULT_RATINGS = {"sensitive", "explicit"}
+SORT_TYPES = ("newest", "oldest", "reactions", "hot")
 IMAGE_MARKDOWN_LINK = re.compile(
     r"(?<!\|)(?:\|\|)?\[([^\]\n]+)\]\((?:\|\|)?<?https://arcenciel\.io/images/([1-9]\d*)>?(?:\|\|)?\)(?:\|\|)?"
 )
@@ -16,39 +18,38 @@ IMAGE_ANGLE_LINK = re.compile(r"(?<!\|)<https://arcenciel\.io/images/([1-9]\d*)>
 IMAGE_URL = re.compile(r"(?<![\|<])https://arcenciel\.io/images/([1-9]\d*)(?!\d|\|)")
 
 
-def spoiler_adult_image_links(text: str, image_ids: set[int]) -> str:
+def spoiler_nsfw_image_links(text: str, image_ids: list[int]) -> str:
     """Keep links and their Discord-generated previews hidden if the model reformats them."""
     if not image_ids:
         return text
 
-    def replace_markdown(match: re.Match[str]) -> str:
+    def repl_markdown(match: re.Match[str]) -> str:
         image_id = int(match.group(2))
         if image_id not in image_ids:
             return match.group(0)
         return f"{match.group(1)}: ||https://arcenciel.io/images/{image_id}||"
 
-    text = IMAGE_MARKDOWN_LINK.sub(replace_markdown, text)
-    text = IMAGE_ANGLE_LINK.sub(
-        lambda match: (
-            f"||https://arcenciel.io/images/{match.group(1)}||"
-            if int(match.group(1)) in image_ids
-            else match.group(0)
-        ),
-        text,
-    )
-    return IMAGE_URL.sub(
-        lambda match: (
-            f"||{match.group(0)}||"
-            if int(match.group(1)) in image_ids
-            else match.group(0)
-        ),
-        text,
-    )
+    def repl_angle(match: re.Match[str]) -> str:
+        return f"||https://arcenciel.io/images/{match.group(1)}||" if int(match.group(1)) in image_ids else match.group(0)
+
+    def repl_url(match: re.Match[str]) -> str:
+        return f"||{match.group(0)}||" if int(match.group(1)) in image_ids else match.group(0)
+
+    text = IMAGE_MARKDOWN_LINK.sub(repl_url, text)
+    text = IMAGE_ANGLE_LINK.sub(repl_angle, text)
+    return IMAGE_URL.sub(repl_url, text)
 
 
 class ArcencielImagesTool(ToolBase):
-    display_name = "arcenciel_images"
-    schema = ToolCall(
+    display_name: ClassVar = "arcenciel_images"
+    required_cog: ClassVar = "Arcenciel"
+    settings: ClassVar = {
+        "arcenciel_emoji": "📁",
+        "arcenciel_timeout": "10",
+        "arcenciel_image_results": "5",
+        "arcenciel_prompt_chars": "2000",
+    }
+    schema: ClassVar = ToolCall(
         Function(
             name="search_images_arcenciel",
             description="Search published image posts on Arc en Ciel. Use this for images, not models or LoRAs.",
@@ -64,7 +65,7 @@ class ArcencielImagesTool(ToolBase):
                     },
                     "sort": {
                         "type": "string",
-                        "enum": ["newest", "oldest", "reactions", "hot"],
+                        "enum": list(SORT_TYPES),
                         "description": "Image order; defaults to newest.",
                     },
                     "page": {
@@ -80,74 +81,89 @@ class ArcencielImagesTool(ToolBase):
     async def run(self, arguments: dict) -> dict | str:
         try:
             from arcenciel.arcenciel import Arcenciel
-            from arcenciel.utils import is_nsfw
         except ImportError:
-            return "<error>Arc en Ciel cog not installed, please notify the bot owner</error>"
+            return "<error>`arcenciel` cog not installed, please notify the bot owner</error>"
+        if not (arcenciel := get_cog(self.cog.bot, Arcenciel)):
+            return "<error>`arcenciel` cog not installed or outdated, please notify the bot owner</error>"
+        if not arcenciel.api or not arcenciel.api.session.headers.get("x-api-key"):
+            return "<error>`arcenciel` cog not configured, please notify the bot owner</error>"
 
-        arcenciel = self.cog.bot.get_cog("Arcenciel")
-        if not isinstance(arcenciel, Arcenciel) or not arcenciel.api or not arcenciel.api.session.headers.get("x-api-key"):
-            return "<error>Arc en Ciel cog not configured, please notify the bot owner</error>"
+        if self.ctx.bot_permissions.add_reactions:
+            emoji = self.get_setting("arcenciel_emoji")
+            asyncio.create_task(self.ctx.message.add_reaction(emoji))
 
         query = str(arguments.get("query") or "").strip()[:200]
         user = str(arguments.get("user") or "").strip()[:100]
         sort = arguments.get("sort")
-        if sort not in ("newest", "oldest", "reactions", "hot"):
+
+        limit = self.get_setting_int("arcenciel_image_results", 1, 20) or 5
+        prompt_limit = self.get_setting_int("arcenciel_prompt_chars", 0, 10000) or 1000
+        timeout = aiohttp.ClientTimeout(self.get_setting_int("arcenciel_timeout", 1, 1000) or 10)
+
+        if sort not in SORT_TYPES:
             sort = "newest"
         try:
             page = max(1, min(int(arguments.get("page") or 1), 100))
         except (TypeError, ValueError):
             page = 1
-
         ratings = {"safe", "questionable"}
         if is_nsfw(self.ctx.channel):
             ratings.update(("sensitive", "explicit"))
+
         params = {
             "search": query,
             "sort": sort,
             "page": page,
-            "limit": 5,
+            "limit": limit,
             "ratings": ",".join(sorted(ratings)),
         }
-        timeout = aiohttp.ClientTimeout(total=10)
 
         try:
             if user:
-                async with arcenciel.api.session.get(f"{arcenciel.api.endpoint}/users/search", params={"q": user}, timeout=timeout) as response:
+                async with arcenciel.api.session.get(
+                    f"{arcenciel.api.endpoint}/users/search",
+                    params={"q": user},
+                    headers=self.headers,
+                    timeout=timeout,
+                ) as response:
                     response.raise_for_status()
-                    users = await response.json()
-                match = next((item for item in users if item.get("username", "").casefold() == user.casefold()), None,)
-                if match is None:
+                    user_data: list[dict] = await response.json()
+                found_user = next((item for item in user_data if item.get("username", "").casefold() == user.casefold()), None)
+                if found_user is None:
                     return "No Arc en Ciel user with that exact username"
-                params["userId"] = match["id"]
+                params["userId"] = found_user["id"]
 
-            async with arcenciel.api.session.get(f"{arcenciel.api.endpoint}/images/search", params=params, timeout=timeout) as response:
+            async with arcenciel.api.session.get(
+                f"{arcenciel.api.endpoint}/images/search",
+                params=params,
+                headers=self.headers,
+                timeout=timeout,
+            ) as response:
                 response.raise_for_status()
                 data: dict = await response.json()
 
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError) as error:
-            log.warning("Searching Arc en Ciel images: %s: %s", type(error).__name__, error)
-            return "<error>Failed to search Arc en Ciel images</error>"
+        except (aiohttp.ClientError, TimeoutError) as error:
+            log.warning(f"Trying to contact Arc en Ciel: {debug(error)}")
+            return "<error>Failed to contact Arc en Ciel</error>"
+
+        images: list[dict] = data.get("data", [])
+        if not images:
+            return "No results"
 
         results = []
-        images: list[dict] = data.get("data", [])
         for image in images:
             if image.get("rating") not in ratings or image.get("status") != "PUBLISHED":
                 continue
-            image_id = image.get("id")
-            if not isinstance(image_id, int) or image_id <= 0:
-                continue
-            uploader = image.get("uploader") or {}
-            url = f"https://arcenciel.io/images/{image_id}"
-            results.append(
-                {
-                    "@id": image_id,
-                    "@title": (image.get("title") or f"Image #{image_id}")[:120],
-                    "url": f"||{url}||" if image["rating"] in ADULT_RATINGS else url,
-                    "uploader": str(uploader.get("username") or "Unknown")[:80],
-                    "rating": image["rating"],
-                }
-            )
+            results.append(parse_arcenciel_image(image, prompt_limit=prompt_limit))
 
-        if not results:
-            return "No published images found on this page"
-        return {"results": {"image": results}}
+        image_ids: list[int] = [imgid for image in images if (imgid := (image["id"])) and imgid > 0]
+
+        def spoiler_nsfw(text: str) -> str:
+            return spoiler_nsfw_image_links(text, image_ids)
+
+        result = {}
+        add_xml_group(result, results, "images")
+        return {
+            "result": result,
+            "cleanup": spoiler_nsfw,
+        }

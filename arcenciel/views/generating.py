@@ -1,19 +1,17 @@
 import asyncio
 import discord
+
 from arcenciel.base import ArcencielBase
+from arcenciel.types import ImageGenError, QueuedImageGen, GeneratingV2ViewBase, CallbackButton
 from arcenciel.constants import VIEW_TIMEOUT
-from arcenciel.schema import QueuedImageGen, GeneratingV2ViewBase
-from arcenciel.utils import ImageGenError
 
 
 class _GeneratingControls(discord.ui.view.BaseView):
     def _setup_controls(self, cog: ArcencielBase, gen: QueuedImageGen):
         self.cog = cog
         self.gen = gen
-        self.button_inspect = discord.ui.Button(emoji='🔎')
-        self.button_cancel = discord.ui.Button(emoji="🛑")
-        self.button_inspect.callback = self.inspect
-        self.button_cancel.callback = self.cancel
+        self.button_inspect = CallbackButton(self.inspect, "🔎")
+        self.button_cancel = CallbackButton(self.cancel, "🛑")
 
     async def inspect(self, interaction: discord.Interaction):
         embed = discord.Embed(color=await self.cog.bot.get_embed_color(self.gen.channel))
@@ -55,9 +53,7 @@ class _GeneratingControls(discord.ui.view.BaseView):
         try:
             if isinstance(self, GeneratingV2View):
                 self.set_cancelled(embed.description)
-                await interaction.message.edit(
-                    view=self, attachments=[], allowed_mentions=discord.AllowedMentions.none()
-                )
+                await interaction.message.edit(view=self, attachments=[], allowed_mentions=discord.AllowedMentions.none())
             else:
                 await interaction.message.edit(content="", embed=embed, view=None)
             if self.gen.callback:
@@ -73,9 +69,7 @@ class _GeneratingControls(discord.ui.view.BaseView):
         if not member:
             return False
         is_requester = interaction.user.id == self.gen.user.id
-        is_privileged = (
-            interaction.channel.permissions_for(member).manage_messages or await self.cog.bot.is_owner(member)
-        )
+        is_privileged = interaction.permissions.manage_messages or await self.cog.bot.is_owner(member)
         return is_requester or is_privileged
 
 
@@ -96,8 +90,14 @@ class GeneratingV2View(GeneratingV2ViewBase, _GeneratingControls):
         self.add_item(self.container)
         self.set_progress("Image request sent...")
 
-    def set_progress(self, status: str, progress: str | None = None, eta: str | None = None,
-                     step: str | None = None, preview_filename: str | None = None):
+    def set_progress(
+        self,
+        status: str,
+        progress: str | None = None,
+        eta: str | None = None,
+        step: str | None = None,
+        preview_filename: str | None = None,
+    ) -> None:
         self.container.clear_items()
         self.container.add_item(discord.ui.TextDisplay(status))
         details = []
@@ -110,12 +110,10 @@ class GeneratingV2View(GeneratingV2ViewBase, _GeneratingControls):
         if details:
             self.container.add_item(discord.ui.TextDisplay("  ·  ".join(details)))
         if preview_filename:
-            self.container.add_item(discord.ui.MediaGallery(
-                discord.MediaGalleryItem(f"attachment://{preview_filename}", spoiler=True)
-            ))
-        self.container.add_item(discord.ui.TextDisplay(
-            f"-# {discord.utils.escape_markdown(self.gen.user.display_name)}"
-        ))
+            self.container.add_item(
+                discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{preview_filename}", spoiler=True))
+            )
+        self.container.add_item(discord.ui.TextDisplay(f"-# {discord.utils.escape_markdown(self.gen.user.display_name)}"))
         self.container.add_item(self.controls)
 
     def set_cancelled(self, status: str):

@@ -1,19 +1,20 @@
 import io
 import discord
-from typing import Optional
 from difflib import get_close_matches
+from discord.abc import GuildChannel
 from redbot.core import commands
 
 from agent.base import AgentCogBase
+from agent.utils import get_bot_avatar_emote, discard_message
+from agent.types import MemoryChangeResult
 from agent.config import AgentCogGuildConfig
 from agent.config_base import ConfigField
-from agent.schema import MemoryChangeResult
 from agent.constants import DISCORD_EPOCH_DATETIME
 from agent.views.memory_info import MemoryInfoView
 from agent.views.memory_list import MemoryListView
 from agent.views.memory_change import MemoryChangeView
 from agent.views.prompt_show import PromptView
-from agent.views.prompts_edit import PromptsEditView
+from agent.views.prompt_panel import PromptPanelView
 
 
 class AgentCogCommands(AgentCogBase):
@@ -21,16 +22,16 @@ class AgentCogCommands(AgentCogBase):
     @staticmethod
     def prompt_fields(config: AgentCogGuildConfig) -> dict[str, ConfigField[str]]:
         return {
-            "recaller":      config.prompt_recaller,
-            "responder":     config.prompt_responder,
-            "memorizer":     config.prompt_memorizer,
+            "recaller": config.prompt_recaller,
+            "responder": config.prompt_responder,
+            "memorizer": config.prompt_memorizer,
             "autoresponder": config.prompt_autoresponder,
-            "captioner":     config.prompt_captioner,
-            "autoreacter":   config.prompt_autoreacter,
+            "captioner": config.prompt_captioner,
+            "autoreacter": config.prompt_autoreacter,
         }
 
     @commands.command(name="prompt")
-    async def prompt_cmd(self, ctx: commands.Context, module: Optional[str]):
+    async def prompt_cmd(self, ctx: commands.Context, module: str | None):
         """
         View or edit LLM prompts.
         The recaller grabs relevant memories.
@@ -45,19 +46,21 @@ class AgentCogCommands(AgentCogBase):
             prompt_keys = config.prompt_keys.value
             for key, value in prompt_keys.items():
                 prompt = prompt.replace(f"{{{key}}}", value)
-            with io.StringIO() as fp:
-                fp.write(prompt)
+            with io.BytesIO() as fp:
+                fp.write(prompt.encode())
                 fp.seek(0)
-                file = discord.File(fp, f"prompt_{ctx.message.id}.txt")  # type: ignore
+                file = discord.File(fp, f"prompt_{ctx.message.id}.txt")
             await ctx.send(file=file)
             return
         view = await self.prompt_cmd_show(ctx, module) if module else await self.prompt_cmd_edit(ctx)
         if view:
-            embed = discord.Embed(color=await ctx.embed_color())
-            embed.set_author(name=f"{ctx.guild.me.name} Prompt Panel", icon_url=ctx.guild.me.display_avatar.url)
+            embed = None
+            if module:
+                embed = discord.Embed(color=await ctx.embed_color())
+                embed.set_author(name=f"{ctx.guild.me.name} Prompt Panel", icon_url=ctx.guild.me.display_avatar.url)
             view.message = await ctx.send(embed=embed, view=view)
         if ctx.bot_permissions.manage_messages:
-            await ctx.message.delete()
+            await discard_message(ctx.message)
 
     async def prompt_cmd_show(self, ctx: commands.Context, module: str) -> PromptView | None:
         config = self.config[ctx.guild]
@@ -69,16 +72,19 @@ class AgentCogCommands(AgentCogBase):
             if module not in config.prompt_keys.value:
                 await ctx.send(f"Prompt `{module}` not found.", delete_after=60)
                 return None
+
             async def edit_callback(pr: str):
                 config.prompt_keys.value[module] = pr
                 await config.prompt_keys.save()
+
             edit = edit_callback
             prompt = config.prompt_keys.value[module]
-        return PromptView(module, prompt, edit, self.bot.is_owner)
+        return PromptView(self, module, prompt, edit)
 
-    async def prompt_cmd_edit(self, ctx: commands.Context) -> PromptsEditView:
+    async def prompt_cmd_edit(self, ctx: commands.Context) -> PromptPanelView:
         assert ctx.guild
         config = self.config[ctx.guild]
+
         async def edit_callback(name: str, prompt: str):
             assert ctx.guild
             if field := self.prompt_fields(config).get(name):
@@ -86,12 +92,19 @@ class AgentCogCommands(AgentCogBase):
             else:
                 config.prompt_keys.value[name] = prompt
                 await config.prompt_keys.save()
+
         prompts = {
             **config.prompt_keys.value,
-            **{name: field.value for name, field in self.prompt_fields(config).items()}
+            **{name: field.value for name, field in self.prompt_fields(config).items()},
         }
-        return PromptsEditView(prompts, edit_callback, self.bot.is_owner)
-
+        avatar_emote = await get_bot_avatar_emote(self.bot)
+        return PromptPanelView(
+            self,
+            prompts,
+            edit_callback,
+            f"{avatar_emote}  {ctx.me.display_name} Prompt Panel",
+            await ctx.embed_color(),
+        )
 
     @commands.command(name="forget")
     async def command_forget(self, ctx: commands.Context):
@@ -102,38 +115,31 @@ class AgentCogCommands(AgentCogBase):
     @commands.has_permissions(manage_messages=True)
     @commands.command(name="unforget")
     async def command_unforget(self, ctx: commands.Context):
-        """Undoes the effect of [p]forget"""
+        """Undoes the effect of [p]forget."""
         await self.config[ctx.channel].start.set(DISCORD_EPOCH_DATETIME)
         await ctx.tick(message="✅")
         # remove the previous [p]forget, this is not perfect but it's not important anyway
-        assert ctx.guild
-        if ctx.channel.permissions_for(ctx.guild.me).manage_messages:
+        assert ctx.guild and isinstance(ctx.channel, GuildChannel)
+        if ctx.bot_permissions.manage_messages:
             limit = self.config[ctx.guild].backread_messages.value
             async for message in ctx.channel.history(limit=limit, before=ctx.message, oldest_first=False):
                 if message.content == ctx.message.content.replace("unforget", "forget"):
-                    try:
-                        await message.delete()
-                    except discord.DiscordException:
-                        pass
-            try:
-                await ctx.message.delete()
-            except discord.DiscordException:
-                pass
-
+                    await discard_message(message)
+            await discard_message(ctx.message)
 
     @commands.command(name="mymemory")
     @commands.guild_only()
     async def command_mymemory(self, ctx: commands.Context):
-        """View your personal memory in the bot LLM"""
+        """View your personal memory in the bot LLM."""
         await self.command_memory(ctx, name=ctx.author)
 
     @commands.command(name="memory", aliases=["memories"], invoke_without_subcommand=True)
     @commands.guild_only()
     async def command_memory(self, ctx: commands.Context, *, name: discord.Member | str | None):
-        """View all memories or a specific memory, for the bot LLM"""
+        """View all memories or a specific memory, for the bot LLM."""
         if isinstance(name, discord.Member):
             name = name.name
-        assert ctx.guild
+        assert ctx.guild and isinstance(ctx.channel, GuildChannel)
         memory = self.config[ctx.guild].memory.value
         if not name:
             if memory:
@@ -147,26 +153,25 @@ class AgentCogCommands(AgentCogBase):
                 if matches:
                     name = matches[0]
             if name in memory:
+
                 async def edit_memory(content: str):
                     if not content:
                         await self.command_deletememory(ctx, name=name)
                     else:
                         await self.command_setmemory(ctx, name=name, content=content)
-                view = MemoryInfoView(name, memory[name], edit_memory, self.bot.is_owner)
+
+                view = MemoryInfoView(self, name, memory[name], edit_memory)
                 view.message = await ctx.send(view=view)
         else:
             await ctx.send(f"No memory of `{name}`", delete_after=60)
-        if ctx.channel.permissions_for(ctx.guild.me).manage_messages:
-            try:
-                await ctx.message.delete()
-            except discord.DiscordException:
-                pass
+        if ctx.bot_permissions.manage_messages:
+            await discard_message(ctx.message)
 
-    @commands.command(name="deletememory", aliases=["delmemory"]) # type: ignore
-    @commands.has_permissions(manage_guild=True)
     @commands.guild_only()
+    @commands.has_permissions(manage_guild=True)
+    @commands.command(name="deletememory", aliases=["delmemory"])
     async def command_deletememory(self, ctx: commands.Context, *, name: str):
-        """Delete an LLM memory"""
+        """Delete an LLM memory."""
         memory = self.config[ctx.guild].memory
         if before := memory.value.pop(name, None):
             await memory.save()
@@ -174,18 +179,15 @@ class AgentCogCommands(AgentCogBase):
             view.message = await ctx.send(view=view)
         else:
             await ctx.send(f"No memory of `{name}`", delete_after=60)
-        assert ctx.guild
-        if ctx.channel.permissions_for(ctx.guild.me).manage_messages:
-            try:
-                await ctx.message.delete()
-            except discord.DiscordException:
-                pass
+        assert ctx.guild and isinstance(ctx.channel, GuildChannel)
+        if ctx.bot_permissions.manage_messages:
+            await discard_message(ctx.message)
 
-    @commands.command(name="setmemory") # type: ignore
-    @commands.has_permissions(manage_guild=True)
     @commands.guild_only()
+    @commands.has_permissions(manage_guild=True)
+    @commands.command(name="setmemory")
     async def command_setmemory(self, ctx: commands.Context, name: str, *, content: str):
-        """Overwrite an LLM memory"""
+        """Overwrite an LLM memory."""
         name = name.replace("`", "")
         if not name:
             return await ctx.send("Invalid name")
@@ -197,9 +199,6 @@ class AgentCogCommands(AgentCogBase):
         await memory.save()
         view = MemoryChangeView([MemoryChangeResult(name, before, content)], standalone=True)
         view.message = await ctx.send(view=view)
-        assert ctx.guild
-        if ctx.channel.permissions_for(ctx.guild.me).manage_messages:
-            try:
-                await ctx.message.delete()
-            except discord.DiscordException:
-                pass
+        assert ctx.guild and isinstance(ctx.channel, GuildChannel)
+        if ctx.bot_permissions.manage_messages:
+            await discard_message(ctx.message)

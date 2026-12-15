@@ -8,29 +8,28 @@ import humanize
 import binascii
 from io import BytesIO
 from copy import deepcopy
-from typing import Any, Coroutine
-from datetime import datetime, timedelta, timezone
+from typing import Any, Coroutine, cast
+from datetime import datetime, timedelta, UTC
 from collections.abc import Mapping
 from discord.ext import tasks
 from redbot.core import commands
 
 from arcenciel import constants
-from arcenciel.schema import ImageGenParams, QueuedImageGen
+from arcenciel.types import ImageGenError, ImageGenParams, ImageScanner, QueuedImageGen, MossLora
+from arcenciel.utils import build_split_masks, gather_raise_all, is_nsfw, send_response, extend_negative_prompt, debug
 from arcenciel.commands import ArcencielCommands
-from arcenciel.agent_utils import build_standard_agent_payload, choose_model
 from arcenciel.arcenciel_api import ArcEnCielAPI
-from arcenciel.comfy import ComfyMetadata, ComfyMetadataReader
-from arcenciel.moss import build_moss_payload, is_array, json_object, safety_prompt
-from arcenciel.moss_schema import MossLora
-from arcenciel.utils import ImageGenError, build_split_masks, gather_raise_all, is_nsfw, send_response, extend_negative_prompt
 from arcenciel.views.generating import GeneratingV2View, GeneratingView
 from arcenciel.views.image_actions import ImageActions
+from arcenciel.moss import build_moss_payload, is_array, json_object, safety_prompt
+from arcenciel.comfy import ComfyMetadata, ComfyMetadataReader
+from arcenciel.agent_utils import build_standard_agent_payload, choose_model
 
 log = logging.getLogger("red.holo-cogs.arcenciel")
 
 
 class Arcenciel(ArcencielCommands):
-    """Generate AI images with arcenciel.io"""
+    """Generate AI images with arcenciel.io."""
 
     async def cog_load_when_ready(self):
         await self.bot.wait_until_red_ready()
@@ -40,10 +39,10 @@ class Arcenciel(ArcencielCommands):
         self.consume_queue.start()
         self.preview_task = asyncio.create_task(self.consume_previews())
         self.resource_cache = await self.config.resource_cache()
-    
+
     async def cog_load(self):
         asyncio.create_task(self.cog_load_when_ready())
-        
+
     async def cog_unload(self):
         self.consume_queue.stop()
         if self.preview_task:
@@ -64,16 +63,21 @@ class Arcenciel(ArcencielCommands):
                 async for preview in self.api.stream_previews():
                     retry_delay = 2
                     gen = self.queued_images.get(preview.get("jobId") or "")
-                    if (not gen or gen.cancelled or gen.preview_disabled or not gen.progress_v2_view
-                            or not is_nsfw(gen.channel)):
+                    if not gen or gen.cancelled or gen.preview_disabled or not gen.progress_v2_view or not is_nsfw(gen.channel):
                         continue
                     mime_type = preview.get("mimeType")
                     step = preview.get("step")
                     total_steps = preview.get("totalSteps")
                     encoded = preview.get("imageBase64")
-                    if (mime_type not in ("image/jpeg", "image/png") or type(step) is not int
-                            or type(total_steps) is not int or step < 1 or total_steps < step
-                            or not isinstance(encoded, str) or len(encoded) > 700_000):
+                    if (
+                        mime_type not in ("image/jpeg", "image/png")
+                        or type(step) is not int
+                        or type(total_steps) is not int
+                        or step < 1
+                        or total_steps < step
+                        or not isinstance(encoded, str)
+                        or len(encoded) > 700_000
+                    ):
                         continue
                     try:
                         image = base64.b64decode(encoded, validate=True)
@@ -98,7 +102,7 @@ class Arcenciel(ArcencielCommands):
         if not self.queued_images or not self.api.session:
             return
         if self.api.session.closed:
-            error_message = f":warning: The generator restarted, please try again."
+            error_message = ":warning: The generator restarted, please try again."
             for gen_id, gen in list(self.queued_images.items()):
                 self.queued_images.pop(gen_id, None)
                 asyncio.create_task(self.finalize_image_generation(gen, False, error_message))
@@ -113,14 +117,13 @@ class Arcenciel(ArcencielCommands):
             except Exception as error:
                 self.queued_images.pop(gen.id, None)
                 log.exception("Updating job")
-                error_message = f"The bot aborted the operation due to an unexpected error.\n`{type(error).__name__}: {error}`"
+                error_message = f"The bot aborted the operation due to an unexpected error.\n`{debug(error)}`"
                 asyncio.create_task(self.finalize_image_generation(gen, False, error_message))
-
 
     async def update_job(self, job: dict[str, Any], gen: QueuedImageGen):
         assert isinstance(gen.context.channel, discord.abc.Messageable)
-        now = datetime.now(timezone.utc)
-        created = datetime.fromtimestamp(job["createdAt"] / 1000).astimezone(timezone.utc)
+        now = datetime.now(UTC)
+        created = datetime.fromtimestamp(job["createdAt"] / 1000).astimezone(UTC)
         user = gen.context.author if isinstance(gen.context, commands.Context) else gen.context.user
         assert isinstance(user, discord.Member)
 
@@ -138,7 +141,7 @@ class Arcenciel(ArcencielCommands):
             if job["status"] == "failed":
                 error_message = job.get("error") or job.get("safety", {}).get("reason") or "Unknown error."
             asyncio.create_task(self.finalize_image_generation(gen, nsfw, error_message))
-            
+
         elif job["status"] in ["queued", "running"]:
             current_phase: str = job["progress"]["phase"]
             current_percent: int = job["progress"]["percent"]
@@ -146,15 +149,23 @@ class Arcenciel(ArcencielCommands):
             current_position: int = job["position"]
             show_preview = gen.progress_v2_view is not None and is_nsfw(gen.channel)
             preview_version = gen.preview_version
-            pending_preview = (gen.pending_preview if show_preview and not gen.preview_disabled
-                               and preview_version != gen.displayed_preview_version else None)
+            pending_preview = (
+                gen.pending_preview
+                if show_preview and not gen.preview_disabled and preview_version != gen.displayed_preview_version
+                else None
+            )
             clear_preview = gen.progress_v2_view is not None and not show_preview and gen.preview_filename is not None
             if (now - gen.last_updated).total_seconds() < constants.PROGRESS_UPDATE_INTERVAL:
                 return
-            if (abs(gen.last_eta - current_eta) < 1000 and gen.last_percent == current_percent
-                    and gen.last_position == current_position and not pending_preview and not clear_preview):
+            if (
+                abs(gen.last_eta - current_eta) < 1000
+                and gen.last_percent == current_percent
+                and gen.last_position == current_position
+                and not pending_preview
+                and not clear_preview
+            ):
                 return
-            
+
             phase_text = "Generating image..."
             if current_phase == "queued":
                 phase_text = "Image request received..."
@@ -185,14 +196,17 @@ class Arcenciel(ArcencielCommands):
                 image, mime_type, preview_step, preview_total_steps = pending_preview
                 extension = "jpg" if mime_type == "image/jpeg" else "png"
                 preview_file = discord.File(
-                    BytesIO(image), filename=f"preview_{gen.id}_{preview_version}.{extension}", spoiler=True
+                    BytesIO(image),
+                    filename=f"preview_{gen.id}_{preview_version}.{extension}",
+                    spoiler=True,
                 )
                 preview_filename = preview_file.filename
             step_value = f"`{preview_step}/{preview_total_steps}`" if show_preview and preview_filename else None
 
             if gen.progress_v2_view:
-                gen.progress_v2_view.set_progress(status, progress_value, eta_value, step_value,
-                                                  preview_filename if show_preview else None)
+                gen.progress_v2_view.set_progress(
+                    status, progress_value, eta_value, step_value, preview_filename if show_preview else None
+                )
                 edit_kwargs = {"view": gen.progress_v2_view, "allowed_mentions": discord.AllowedMentions.none()}
             else:
                 embed = discord.Embed(color=await self.bot.get_embed_color(gen.context.channel))
@@ -240,7 +254,7 @@ class Arcenciel(ArcencielCommands):
                     gen.preview_total_steps = 0
                     gen.pending_preview = None
 
-            gen.last_updated = datetime.now(timezone.utc)
+            gen.last_updated = datetime.now(UTC)
             gen.last_percent = current_percent
             gen.last_eta = current_eta
             gen.last_position = current_position
@@ -255,9 +269,10 @@ class Arcenciel(ArcencielCommands):
     ) -> None:
         user = context.user if isinstance(context, discord.Interaction) else context.author
         channel = context.channel
-        assert self.api and context.guild and isinstance(user, discord.Member) and isinstance(channel, discord.TextChannel | discord.Thread)
+        assert self.api and context.guild
+        assert isinstance(user, discord.Member) and isinstance(channel, discord.TextChannel | discord.Thread)
         assert payload or params
-        ready = False
+
         try:
             if not await self.config.guild(context.guild).enabled():
                 await send_response(context, content=":warning: The generator is not enabled for this server.")
@@ -270,19 +285,25 @@ class Arcenciel(ArcencielCommands):
             if await self.contains_blacklisted_word(safety_prompt(payload)):
                 await send_response(context, content=":warning: Blocked prompt.")
                 return
-            ready = True
         except (ValueError, ImageGenError, aiohttp.ClientError, TimeoutError) as error:
+            if callback:
+                try:
+                    await callback
+                except:  # noqa
+                    log.exception("generate image callback")
             await send_response(context, content=f":warning: The image couldn't be prepared. ({error})")
             return
-        finally:
-            if not ready and callback is not None:
-                await callback
 
         gen = QueuedImageGen(
-            "", payload,
-            user, channel, context,
-            callback, message_content, None,
-            datetime.now(timezone.utc),
+            "",
+            payload,
+            user,
+            channel,
+            context,
+            callback,
+            message_content,
+            None,
+            datetime.now(UTC),
         )
         loading = await self.config.loading_emoji()
         color = await self.bot.get_embed_color(channel)
@@ -290,24 +311,29 @@ class Arcenciel(ArcencielCommands):
             view = GeneratingV2View(self, gen, color)
             gen.progress_v2_view = view
             view.set_progress(f"{loading} Image request sent...")
+            embed = None
         else:
             view = GeneratingView(self, gen)
             embed = discord.Embed(description=f"{loading} Image request sent...", color=color)
             embed.set_footer(text=user.display_name, icon_url=user.display_avatar.url)
         if isinstance(context, commands.Context):
             if isinstance(view, discord.ui.LayoutView):
-                gen.progress_message = await context.reply(view=view, mention_author=False,
-                                                           allowed_mentions=discord.AllowedMentions.none())
-            else:
+                gen.progress_message = await context.reply(
+                    view=view, mention_author=False, allowed_mentions=discord.AllowedMentions.none()
+                )
+            elif embed:
                 gen.progress_message = await context.reply(embed=embed, view=view, mention_author=False)
+            else:
+                gen.progress_message = await context.reply(view=view, mention_author=False)
             gen.callback = gather_raise_all(callback, gen.progress_message.delete())
         else:
             if gen.progress_v2_view:
-                await context.edit_original_response(embed=None, content=None, attachments=[], view=view,
-                                                     allowed_mentions=discord.AllowedMentions.none())
+                await context.edit_original_response(
+                    embed=None, content=None, attachments=[], view=view, allowed_mentions=discord.AllowedMentions.none()
+                )
             else:
                 await context.edit_original_response(embed=embed, view=view)
-    
+
         try:
             if params and params.image:
                 path = await self.api.upload_image(params.image.data, params.image.filename or "image.png")
@@ -327,8 +353,7 @@ class Arcenciel(ArcencielCommands):
                 payload["attentionCouple"] = {
                     **attention,
                     "regions": [
-                        {**json_object(region), "maskPath": path}
-                        for region, path in zip(regions, mask_paths, strict=True)
+                        {**json_object(region), "maskPath": path} for region, path in zip(regions, mask_paths, strict=True)
                     ],
                 }
 
@@ -343,12 +368,12 @@ class Arcenciel(ArcencielCommands):
             error_message = f":warning: The image couldn't be generated. ({error})"
         except (aiohttp.ContentTypeError, aiohttp.ClientConnectionError) as error:
             error_message = f":warning: The image couldn't be generated. ({error})"
-            log.warning("Queueing image", f"{type(error).__name__}: {error}")
+            log.warning(f"Queueing image: {debug(error)}")
         except aiohttp.ClientResponseError as error:
             error_message = f":warning: There was a problem generating the image! `{error.message}`"
             log.exception("Queueing image")
         except Exception as error:
-            error_message = f":warning: There was a problem generating the image! `{type(error).__name__}: {error}`"
+            error_message = f":warning: There was a problem generating the image! `{debug(error)}`"
             log.exception("Queueing image")
         else:
             return
@@ -368,17 +393,16 @@ class Arcenciel(ArcencielCommands):
                 return message
         return await send_response(gen.context, **kwargs)
 
-
     async def finalize_image_generation(self, gen: QueuedImageGen, nsfw: bool, error_message: str | None):
         assert self.api and isinstance(gen.context, (commands.Context, discord.Interaction))
 
         if not self.api.session.closed:
             asyncio.create_task(self.api.close_request(gen.id))
-        
+
         if error_message:
             content = f":warning: Failed to generate image. {error_message}"
             return await gather_raise_all(gen.callback, self.send_generation_response(gen, content=content))
-        
+
         final_tasks = [gen.callback]
         try:
             image_bytes = await self.api.download_image(gen.id)
@@ -389,46 +413,47 @@ class Arcenciel(ArcencielCommands):
             view = ImageActions(self, metadata, gen.payload, gen.user, gen.channel, maxsize)
             content = f"-# {gen.message_content}" if gen.message_content else None
             # send it
-            message = await self.send_generation_response(gen, file=file, view=view, content=content,
-                                                          allowed_mentions=discord.AllowedMentions.none())
+            message = await self.send_generation_response(
+                gen, file=file, view=view, content=content, allowed_mentions=discord.AllowedMentions.none()
+            )
             view.message = message
-            quota_progress = self.config.user(gen.user).quota_progress
+            quota_progress = self.config.user(cast(discord.User, gen.user)).quota_progress
             await quota_progress.set(await quota_progress() + 1)
-            imagescanner = self.bot.get_cog("ImageScanner")
-            if message and imagescanner and gen.channel.id in getattr(imagescanner, "scan_channels"):
-                getattr(imagescanner, "image_cache")[message.id] = ({0: metadata}, {0: image_bytes})
+            imagescanner = self.bot.get_cog(ImageScanner.__name__)
+            if message and isinstance(imagescanner, ImageScanner) and gen.channel.id in imagescanner.scan_channels:
+                imagescanner.image_cache[message.id] = ({0: metadata}, {0: image_bytes})
                 final_tasks.append(message.add_reaction("🔎"))
         except ImageGenError as error:
             error_message = f":warning: Failed to retrieve image. ({error})"
         except (aiohttp.ContentTypeError, aiohttp.ClientConnectionError) as error:
-            error_message = f":warning: Failed to retrieve image! Service is down temporarily."
-            log.warning(f"Finalizing image", f"{type(error).__name__}: {error}")
+            error_message = ":warning: Failed to retrieve image! Service is down temporarily."
+            log.warning(f"Finalizing image {debug(error)}")
         except aiohttp.ClientResponseError as error:
             error_message = f":warning: Failed to retrieve image! `{error.message}`"
             log.exception("Finalizing image")
         except Exception as error:
-            error_message = f":warning: Failed to retrieve image! `{type(error).__name__}: {error}`"
+            error_message = f":warning: Failed to retrieve image! `{debug(error)}`"
             log.exception("Finalizing image")
 
         if error_message:
             final_tasks.append(self.send_generation_response(gen, content=error_message))
-            
+
         await gather_raise_all(*final_tasks)
 
-
     async def check_quota(self, context: commands.Context | discord.Interaction) -> bool:
-        user = context.user if isinstance(context, discord.Interaction) else context.author
+        member = context.user if isinstance(context, discord.Interaction) else context.author
+        user = cast(discord.User, member)
         channel = context.channel
-        assert context.guild and isinstance(user, discord.Member) and isinstance(channel, discord.abc.Messageable)
+        assert context.guild and isinstance(member, discord.Member) and isinstance(channel, discord.abc.Messageable)
 
         role_configs = await self.config.all_roles()
         role_quotas: dict[int, int] = {key: config["quota"] for key, config in role_configs.items()}
         quota_start = datetime.fromisoformat(await self.config.user(user).quota_start())
         quota_progress: int = await self.config.user(user).quota_progress()
         has_ongoing_gen = any(gen.user == user for gen in self.queued_images.values())
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         quota_elapsed = (now - quota_start).total_seconds()
-        role_ids = [role.id for role in user.roles]
+        role_ids = [role.id for role in member.roles]
         highest_quota = max([role_quotas.get(rid, 0) for rid in role_ids], default=0)
 
         if quota_elapsed > constants.QUOTA_PERIOD:
@@ -443,11 +468,17 @@ class Arcenciel(ArcencielCommands):
             await send_response(context, embed=embed, ephemeral=True)
             return False
         if highest_quota <= 0:
-            embed.description = ":warning: You are not authorized to use the generator at this time. You may be interested in [our web generator](<https://arcenciel.io/generate>)."
+            embed.description = (
+                ":warning: You are not authorized to use the generator at this time. You may be interested in [our web"
+                " generator](<https://arcenciel.io/generate>)."
+            )
             await send_response(context, embed=embed, ephemeral=True)
             return False
         if quota_progress >= highest_quota:
-            embed.description = "🕒 You have met your generation quota. You can wait for it to refresh, or try [our web generator](<https://arcenciel.io/generate>)."
+            embed.description = (
+                "🕒 You have met your generation quota. You can wait for it to refresh, or try [our web"
+                " generator](<https://arcenciel.io/generate>)."
+            )
             remaining = constants.QUOTA_PERIOD - quota_elapsed
             remaining_str = humanize.precisedelta(remaining, suppress=["seconds"] if remaining > 3600 else [], format="%02d")
             embed.add_field(name="Time remaining", value=remaining_str)
@@ -455,12 +486,14 @@ class Arcenciel(ArcencielCommands):
             return False
         return True
 
-
     async def resolve_arcenciel_resources(self, metadata: ComfyMetadata) -> list[str]:
         assert self.api
         hyperlinks: set[str] = set()
         hints = metadata.resource_hint_strings()
-        files = [str(os.path.basename(filename.strip(' "'))) for filename in constants.RESOURCE_FILE_PATTERN.findall(metadata.raw or "")]
+        files = [
+            str(os.path.basename(filename.strip(' "')))
+            for filename in constants.RESOURCE_FILE_PATTERN.findall(metadata.raw or "")
+        ]
         for hint in set(hints + files):
             if hint not in self.resource_cache and hint in self.resource_not_found_cache:
                 continue
@@ -489,9 +522,11 @@ class Arcenciel(ArcencielCommands):
                 link = f"`{choice['type']}` [{choice['title']}](https://arcenciel.io/models/{choice['id']})"
                 await self.cache_set(hint, link)
                 hyperlinks.add(link)
-        return sorted(list(hyperlinks))
+        return sorted(hyperlinks)
 
-    async def prepare_image_payload(self, context: commands.Context | discord.Interaction, params: ImageGenParams) -> dict[str, object]:
+    async def prepare_image_payload(
+        self, context: commands.Context | discord.Interaction, params: ImageGenParams
+    ) -> dict[str, object]:
         overrides: Mapping[str, object] | None = None
         member = context.user if isinstance(context, discord.Interaction) else context.author
         assert isinstance(member, discord.Member) and isinstance(context.channel, (discord.TextChannel, discord.Thread))
@@ -513,7 +548,7 @@ class Arcenciel(ArcencielCommands):
 
         default_negative_prompt: str = await self.config.negative_prompt()
         params.negative_prompt = extend_negative_prompt(default_negative_prompt, params.negative_prompt or "")
-                
+
         if params.agent_request or params.moss is not None:
             assert self.api
             options, catalog = await self.api.refresh_moss_profile()
@@ -521,9 +556,7 @@ class Arcenciel(ArcencielCommands):
             for lora in params.loras:
                 match = constants.LORA_PATTERN.match(lora)
                 moss_name, moss_weight = (match.group(2), float(match.group(3))) if match else (lora, 1.0)
-                moss_loras.append(
-                    {"name": moss_name.removesuffix(".safetensors") + ".safetensors", "weight": moss_weight}
-                )
+                moss_loras.append(MossLora(name=moss_name.removesuffix(".safetensors") + ".safetensors", weight=moss_weight))
             if params.agent_request:
                 default = agent_default
                 old_checkpoint = overrides.get("checkpoint") if overrides else None
@@ -535,7 +568,12 @@ class Arcenciel(ArcencielCommands):
                     return build_standard_agent_payload(params, options, choice, nsfw, moss_loras)
             return dict(build_moss_payload(params, options, catalog, nsfw, moss_loras, overrides))
 
-        checkpoint = params.checkpoint or await self.config.user(member).checkpoint() or await self.config.checkpoint() or ""
+        checkpoint = (
+            params.checkpoint
+            or await self.config.user(cast(discord.User, member)).checkpoint()
+            or await self.config.checkpoint()
+            or ""
+        )
         vae = params.vae or await self.config.vae()
         loras: list[dict[str, object]] = []
         for lora in params.loras:
@@ -544,7 +582,7 @@ class Arcenciel(ArcencielCommands):
             else:
                 name, weight = lora, 1.0
             filename = name.replace(".safetensors", "") + ".safetensors"
-            loras.append({ "name": filename, "weight": weight })
+            loras.append({"name": filename, "weight": weight})
 
         payload: dict[str, object] = {
             "mode": "img2img" if params.image else "txt2img",
@@ -579,12 +617,20 @@ class Arcenciel(ArcencielCommands):
                 "splitPercent": params.regions.split_percent,
                 "globalPromptWeight": 0.3,
                 "regions": [
-                    {"prompt": params.regions.prompt1, "weight": 1, "maskPath": None,},
-                    {"prompt": params.regions.prompt2, "weight": 1, "maskPath": None,},
+                    {
+                        "prompt": params.regions.prompt1,
+                        "weight": 1,
+                        "maskPath": None,
+                    },
+                    {
+                        "prompt": params.regions.prompt2,
+                        "weight": 1,
+                        "maskPath": None,
+                    },
                 ],
             }
 
         if await self.config.adetailer():
             payload["adetailer"] = deepcopy(constants.ADETAILER_ARGS)
-        
+
         return payload
