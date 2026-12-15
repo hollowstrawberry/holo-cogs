@@ -2,6 +2,7 @@ import re
 import logging
 import asyncio
 import discord
+import contextlib
 from io import BytesIO
 from PIL import Image, ImageDraw
 from typing import Coroutine
@@ -178,6 +179,22 @@ def edit_regional_prompts(shared_prompt: str, *prompts: str) -> list[str]:
         edited_prompts[i] = prompt
     final_prompt = " || ".join(edited_prompts)
     return [final_prompt, *edited_prompts]
+
+
+async def discard_message(message: discord.Message | None):
+    """Delete a message while ignoring exceptions."""
+    if not message:
+        return
+    with contextlib.suppress(discord.HTTPException):
+        await message.delete()
+
+
+async def discard_view(message: discord.Message | None, view: discord.ui.View | discord.ui.LayoutView | None = None):
+    """Removes or sets the view from a message while ignoring exceptions."""
+    if not message:
+        return
+    with contextlib.suppress(discord.HTTPException):
+        await message.edit(view=view)
 
 
 async def chunk_and_send(ctx: commands.Context, full_text: str, do_reply: bool):

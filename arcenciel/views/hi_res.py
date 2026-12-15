@@ -1,3 +1,4 @@
+from arcenciel.utils import discard_view
 import asyncio
 import discord
 from copy import deepcopy
@@ -118,7 +119,4 @@ class HiresModal(discord.ui.Modal):
         assert self.parent_interaction.message
         self.parent_button.disabled = False
         if not self.parent_view.is_finished():
-            try:
-                await self.parent_interaction.message.edit(view=self.parent_view)
-            except discord.NotFound:
-                pass
+            await discard_view(self.parent_interaction.message, self.parent_view)

@@ -2,13 +2,12 @@ import hashlib
 import asyncio
 import aiohttp
 import discord
-from contextlib import suppress
 from dataclasses import dataclass
 from collections.abc import Awaitable, Callable, Mapping
 
 from arcenciel.base import ArcencielBase
 from arcenciel.types import ImageGenError
-from arcenciel.utils import clean_model
+from arcenciel.utils import clean_model, discard_view
 from arcenciel.constants import VIEW_TIMEOUT
 from arcenciel.moss import is_array, is_object
 
@@ -260,9 +259,7 @@ class CheckpointSelectView(discord.ui.View):
         for item in self.children:
             if isinstance(item, (discord.ui.Button, discord.ui.Select)):
                 item.disabled = True
-        if self.message:
-            with suppress(discord.NotFound, discord.Forbidden):
-                await self.message.edit(view=self)
+        await discard_view(self.message)
 
 
 class CheckpointSearchModal(discord.ui.Modal, title="Find a checkpoint"):

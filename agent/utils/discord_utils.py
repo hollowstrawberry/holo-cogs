@@ -188,12 +188,12 @@ async def discard_message(message: discord.Message | None):
         await message.delete()
 
 
-async def discard_view(message: discord.Message | None):
-    """Removes the view from a message while ignoring exceptions."""
+async def discard_view(message: discord.Message | None, view: discord.ui.View | discord.ui.LayoutView | None = None):
+    """Removes or sets the view from a message while ignoring exceptions."""
     if not message:
         return
     with contextlib.suppress(discord.HTTPException):
-        await message.edit(view=None)
+        await message.edit(view=view)
 
 
 AVATAR_EMOTE: discord.Emoji | None = None

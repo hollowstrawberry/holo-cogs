@@ -1,3 +1,4 @@
+from arcenciel.utils import discard_view
 import logging
 import discord
 from copy import deepcopy
@@ -157,8 +158,4 @@ class ImageActions(discord.ui.View):
 
     async def on_timeout(self):
         await super().on_timeout()
-        if self.message:
-            try:
-                await self.message.edit(view=None)
-            except discord.NotFound:
-                pass
+        await discard_view(self.message)
