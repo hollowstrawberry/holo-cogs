@@ -27,7 +27,7 @@ class ConfirmView(discord.ui.LayoutView):
         self.author = author
         self.confirmed: bool | None = None
         command = command.replace("`", "`\u200b")
-        timer = f"-# (Cancels in <t:{int((datetime.now() + timedelta(seconds=timeout + 1)).timestamp())}:R>)"
+        timer = f"-# (Cancels <t:{int((datetime.now() + timedelta(seconds=timeout + 1)).timestamp())}:R>)"
         self.add_item(
             discord.ui.Container(
                 discord.ui.TextDisplay(f"{question}\n```css\n{command}```\n{timer}"),

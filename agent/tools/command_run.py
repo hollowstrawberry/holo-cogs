@@ -20,6 +20,7 @@ class RunCommandTool(ToolBase):
             name="run_command",
             description=(
                 "Run a discord bot command on the user's behalf, after they confirm. "
+                "The only way to use commands is by calling this tool, sending commands in chat won't work. "
                 "Commands and usage can be found with the search_commands tool."
             ),
             parameters=Parameters(
@@ -44,8 +45,8 @@ class RunCommandTool(ToolBase):
         args = str(arguments.get("arguments", "")).strip()
         prefixes = await bot.get_valid_prefixes(self.ctx.guild)
         prefixes = sorted(prefixes, key=len, reverse=True)
-        prefix = next((p for p in prefixes if not p.startswith("<@")), prefixes[0])
         name = next((name.removeprefix(p).strip() for p in prefixes if name.startswith(p)), name)
+        prefix = next((p for p in reversed(prefixes) if not p.startswith("<@")), prefixes[-1])
         command_str = f"{prefix}{name} {args}".rstrip()
 
         command = bot.get_command(name)
