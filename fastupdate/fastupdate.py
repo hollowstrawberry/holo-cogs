@@ -46,7 +46,7 @@ class FastUpdate(commands.Cog):
                 await self.update_logic(ctx)
         except Exception:
             log.exception("Unexpected error when running the update command.")
-            await ctx.send("Unexpected error, please check the logs")
+            await ctx.send("Unexpected error, please check the logs.")
 
     async def update_logic(self, ctx: commands.Context):
         assert self.bot.user
