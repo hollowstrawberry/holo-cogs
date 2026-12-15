@@ -2,7 +2,7 @@ import discord
 from typing import Awaitable, Callable
 
 from agent.base import AgentCogBase
-from agent.utils import CallbackButton
+from agent.utils import CallbackButton, discard_message
 from agent.constants import BACKTICK_PATTERN, VIEW_TIMEOUT, MAX_EMBED_DESCRIPTION
 from agent.views.memory_edit_modal import MemoryEditModal
 
@@ -43,8 +43,4 @@ class MemoryInfoView(discord.ui.View):
 
     async def on_timeout(self) -> None:
         await super().on_timeout()
-        if self.message:
-            try:
-                await self.message.delete()
-            except (discord.NotFound, discord.Forbidden):
-                pass
+        await discard_message(self.message)

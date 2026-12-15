@@ -33,6 +33,24 @@ class CallbackButton(discord.ui.Button):
         await self._callback(interaction)
 
 
+class RecordingContext(commands.Context):
+    """A context that records messages sent through it."""
+
+    def __init__(self, **attrs):
+        super().__init__(**attrs)
+        self.sent_messages: list[discord.Message] = []
+
+    async def reply(self, *args, **kwargs) -> discord.Message:
+        message = await super().reply(*args, **kwargs)
+        self.sent_messages.append(message)
+        return message
+
+    async def send(self, *args, **kwargs) -> discord.Message:
+        message = await super().send(*args, **kwargs)
+        self.sent_messages.append(message)
+        return message
+
+
 T = TypeVar("T")
 
 
@@ -160,6 +178,22 @@ async def command_allowed(ctx: commands.Context, command: commands.Command, *, v
         return await command.can_run(check_ctx, check_all_parents=True)
     except commands.CommandError:
         return False
+
+
+async def discard_message(message: discord.Message | None):
+    """Delete a message while ignoring exceptions."""
+    if not message:
+        return
+    with contextlib.suppress(discord.HTTPException):
+        await message.delete()
+
+
+async def discard_view(message: discord.Message | None):
+    """Removes the view from a message while ignoring exceptions."""
+    if not message:
+        return
+    with contextlib.suppress(discord.HTTPException):
+        await message.edit(view=None)
 
 
 AVATAR_EMOTE: discord.Emoji | None = None

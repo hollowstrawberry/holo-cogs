@@ -1,3 +1,4 @@
+import tiktoken
 import aiohttp
 from openai import AsyncOpenAI
 from redbot.core import commands, Config
@@ -5,6 +6,7 @@ from redbot.core.bot import Red
 
 from agent.types import CompletionResult, AgentContent
 from agent.config import AgentCogConfig
+from agent.constants import TOKEN_ENCODING
 
 
 class AgentCogBase(commands.Cog):
@@ -21,6 +23,7 @@ class AgentCogBase(commands.Cog):
         self.openwebui_client: AsyncOpenAI | None = None
         self.currently_responding: set[int] = set()
         self.currently_generating: set[int] = set()
+        self.encoding = tiktoken.get_encoding(TOKEN_ENCODING)
         self.config = AgentCogConfig(Config.get_conf(None, identifier=19475820, cog_name="GptMemory"))
         self.config.register_all()
 

@@ -9,7 +9,7 @@ from agent.tools.base import ToolBase
 
 
 class CommandsTool(ToolBase):
-    display_name: ClassVar = "commands"
+    display_name: ClassVar = "command_search"
     settings: ClassVar = {
         "command_results": "10",
         "subcommand_results": "30",
@@ -18,8 +18,10 @@ class CommandsTool(ToolBase):
     }
     schema: ClassVar = ToolCall(
         Function(
-            name="commands",
-            description="Search bot commands; exact names return usage.",
+            name="search_commands",
+            description=(
+                "Search for commands that the user may execute through this discord bot. An exact match returns the usage."
+            ),
             parameters=Parameters(
                 properties={
                     "query": {"type": "string"},

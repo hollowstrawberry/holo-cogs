@@ -1,7 +1,7 @@
 import discord
 
 from agent.types import MemoryChangeResult
-from agent.utils import CallbackButton
+from agent.utils import CallbackButton, discard_message, discard_view
 from agent.constants import VIEW_TIMEOUT, EMPTY, MAX_EMBED_DESCRIPTION, BACKTICK_PATTERN
 
 
@@ -30,11 +30,7 @@ class MemoryChangeView(discord.ui.View):
 
     async def on_timeout(self) -> None:
         await super().on_timeout()
-        if self.message:
-            try:
-                if self.standalone:
-                    await self.message.delete()
-                else:
-                    await self.message.edit(view=None)
-            except (discord.NotFound, discord.Forbidden):
-                pass
+        if self.standalone:
+            await discard_message(self.message)
+        else:
+            await discard_view(self.message)

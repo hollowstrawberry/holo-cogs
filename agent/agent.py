@@ -3,7 +3,6 @@ import json
 import logging
 import asyncio
 import discord
-import tiktoken
 import xmltodict
 from copy import copy
 from typing import Callable
@@ -43,7 +42,6 @@ class AgentCog(AgentCogCommands, AgentCogConfigCommands):
 
     def __init__(self, bot: Red):
         super().__init__(bot)
-        self.encoding = tiktoken.get_encoding(constants.TOKEN_ENCODING)
         self.context_builder = ContextBuilder(self)
         self.available_tools = set(get_all_tools())
         all_tool_names = [tool.display_name for tool in self.available_tools]

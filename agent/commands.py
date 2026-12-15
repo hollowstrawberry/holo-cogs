@@ -5,7 +5,7 @@ from discord.abc import GuildChannel
 from redbot.core import commands
 
 from agent.base import AgentCogBase
-from agent.utils import get_bot_avatar_emote
+from agent.utils import get_bot_avatar_emote, discard_message
 from agent.types import MemoryChangeResult
 from agent.config import AgentCogGuildConfig
 from agent.config_base import ConfigField
@@ -60,7 +60,7 @@ class AgentCogCommands(AgentCogBase):
                 embed.set_author(name=f"{ctx.guild.me.name} Prompt Panel", icon_url=ctx.guild.me.display_avatar.url)
             view.message = await ctx.send(embed=embed, view=view)
         if ctx.bot_permissions.manage_messages:
-            await ctx.message.delete()
+            await discard_message(ctx.message)
 
     async def prompt_cmd_show(self, ctx: commands.Context, module: str) -> PromptView | None:
         config = self.config[ctx.guild]
@@ -124,14 +124,8 @@ class AgentCogCommands(AgentCogBase):
             limit = self.config[ctx.guild].backread_messages.value
             async for message in ctx.channel.history(limit=limit, before=ctx.message, oldest_first=False):
                 if message.content == ctx.message.content.replace("unforget", "forget"):
-                    try:
-                        await message.delete()
-                    except discord.DiscordException:
-                        pass
-            try:
-                await ctx.message.delete()
-            except discord.DiscordException:
-                pass
+                    await discard_message(message)
+            await discard_message(ctx.message)
 
     @commands.command(name="mymemory")
     @commands.guild_only()
@@ -171,10 +165,7 @@ class AgentCogCommands(AgentCogBase):
         else:
             await ctx.send(f"No memory of `{name}`", delete_after=60)
         if ctx.bot_permissions.manage_messages:
-            try:
-                await ctx.message.delete()
-            except discord.DiscordException:
-                pass
+            await discard_message(ctx.message)
 
     @commands.guild_only()
     @commands.has_permissions(manage_guild=True)
@@ -190,10 +181,7 @@ class AgentCogCommands(AgentCogBase):
             await ctx.send(f"No memory of `{name}`", delete_after=60)
         assert ctx.guild and isinstance(ctx.channel, GuildChannel)
         if ctx.bot_permissions.manage_messages:
-            try:
-                await ctx.message.delete()
-            except discord.DiscordException:
-                pass
+            await discard_message(ctx.message)
 
     @commands.guild_only()
     @commands.has_permissions(manage_guild=True)
@@ -213,7 +201,4 @@ class AgentCogCommands(AgentCogBase):
         view.message = await ctx.send(view=view)
         assert ctx.guild and isinstance(ctx.channel, GuildChannel)
         if ctx.bot_permissions.manage_messages:
-            try:
-                await ctx.message.delete()
-            except discord.DiscordException:
-                pass
+            await discard_message(ctx.message)

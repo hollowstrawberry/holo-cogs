@@ -2,7 +2,7 @@ import discord
 from typing import Awaitable, Callable
 
 from agent.base import AgentCogBase
-from agent.utils import CallbackButton
+from agent.utils import CallbackButton, discard_message
 from agent.constants import VIEW_TIMEOUT, PERMANENT_PROMPT_TYPES
 from agent.views.prompt_edit_modal import PromptEditModal
 
@@ -104,8 +104,4 @@ class PromptPanelView(discord.ui.LayoutView):
 
     async def on_timeout(self) -> None:
         await super().on_timeout()
-        if self.message:
-            try:
-                await self.message.delete()
-            except (discord.NotFound, discord.Forbidden):
-                pass
+        await discard_message(self.message)
