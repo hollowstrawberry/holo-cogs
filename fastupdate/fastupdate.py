@@ -5,6 +5,8 @@ from redbot.core import commands
 from redbot.core.bot import Red, Config
 from redbot.core.core_commands import Core
 from redbot.cogs.downloader.downloader import Downloader
+from redbot.cogs.downloader.repo_manager import RepoManager
+from redbot.core._downloader import _get_cogs_to_check, _available_updates, _install_cogs, _save_to_installed
 
 from .utils import get_result_set, bot_is_typing
 
@@ -53,19 +55,20 @@ class FastUpdate(commands.Cog):
         if not isinstance(downloader, Downloader) or not isinstance(core, Core):
             return await ctx.send("Downloader cog not found.")
 
+        repo_manager: RepoManager = downloader._repo_manager
         allowed_repo_names = await self.config.allowed_repos()
-        allowed_repos = [repo for repo in downloader._repo_manager.repos if repo.name in allowed_repo_names]
-        cogs_to_check, _ = await downloader._get_cogs_to_check(repos=allowed_repos or None)
+        allowed_repos = [repo for repo in repo_manager.repos if repo.name in allowed_repo_names]
+        cogs_to_check, _ = await _get_cogs_to_check(repos=allowed_repos or None)
         cogs_to_check = {cog for cog in cogs_to_check if not cog.pinned}
 
         # update
         successful_updates: set[str] = set()
         failed_updates: list[str] = []
         if cogs_to_check:
-            cogs_to_update, _ = await downloader._available_updates(cogs_to_check)
+            cogs_to_update, _ = await _available_updates(cogs_to_check)
             if cogs_to_update:
-                install_success, install_fail = await downloader._install_cogs(cogs_to_update)
-                await downloader._save_to_installed(install_success)
+                install_success, install_fail = await _install_cogs(cogs_to_update)
+                await _save_to_installed(install_success)
                 successful_updates = {cog.name for cog in install_success}
                 failed_updates = sorted(cog.name for cog in install_fail)
 
