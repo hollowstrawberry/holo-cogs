@@ -82,6 +82,8 @@ def image_sources(message: discord.Message) -> list[ImageSource]:
 
 def find_image_source(reference: str, messages: list[discord.Message], consumed: list[ImageSource]) -> ImageSource | None:
     reference = undo_xml(reference).strip().strip("<>")
+    if URL_PATTERN.match(reference):
+        return ImageSource(reference, 0)
     used = {url for source in consumed for url in (source.url, source.proxy_url) if url}
     sources = [
         source for message in messages for source in image_sources(message) if used.isdisjoint((source.url, source.proxy_url))
