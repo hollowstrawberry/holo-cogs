@@ -220,7 +220,7 @@ class AgentCogConfigCommands(AgentCogBase):
                 return await ctx.reply('The cost must be 0 or greater, or "none".')
             try:
                 is_valid = await is_valid_openrouter_model(self.session, model)
-            except aiohttp.ClientError as error:
+            except (aiohttp.ClientError, TimeoutError) as error:
                 is_valid = True
                 log.error(f"Failed to contact OpenRouter. {debug(error)}")
                 await ctx.reply("There was an error trying to contact OpenRouter, but the value will be changed anyway.")
@@ -626,7 +626,7 @@ class AgentCogConfigCommands(AgentCogBase):
         elif "/" in model:
             try:
                 is_valid = await is_valid_openrouter_model(self.session, model)
-            except aiohttp.ClientError as error:
+            except (aiohttp.ClientError, TimeoutError) as error:
                 is_valid = True
                 log.error(f"Failed to contact OpenRouter. {debug(error)}")
                 await ctx.reply("There was an error trying to contact OpenRouter, but the model will be changed anyway.")

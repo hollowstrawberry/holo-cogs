@@ -53,7 +53,7 @@ class SerperSearchTool(ToolBase):
             async with self.cog.session.post(url, data=payload, headers=headers, timeout=timeout) as response:
                 response.raise_for_status()
                 data: dict = await response.json()
-        except aiohttp.ClientError as error:
+        except (aiohttp.ClientError, TimeoutError) as error:
             log.warning(f"Failed request to serper.io: {debug(error)}")
             return "<error>An error occured while searching Google.</error>"
 

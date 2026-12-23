@@ -46,7 +46,7 @@ class WolframAlphaTool(ToolBase):
             async with self.cog.session.get(url, params=payload, headers=self.headers) as response:
                 response.raise_for_status()
                 result = await response.text()
-        except aiohttp.ClientError as error:
+        except (aiohttp.ClientError, TimeoutError) as error:
             log.warning(f"Asking Wolfram Alpha: {debug(error)}")
             return "<error>An error occured while asking Wolfram Alpha.</error>"
 

@@ -71,9 +71,7 @@ class ScrapeTool(ToolBase):
                     return f"<error>Contents of {url} is not text</error>"
                 text = await response.text()
                 content = trafilatura.extract(text) or text
-        except TimeoutError:
-            return "<error>Timed out.</error>"
-        except aiohttp.ClientError as error:
+        except (aiohttp.ClientError, TimeoutError) as error:
             log.warning(f"Opening {url}: {debug(error)}")
             return f"<error>Failed to open URL ({debug(error)})</error>"
         return content or "<error>The page is empty.</error>"
@@ -94,7 +92,7 @@ class ScrapeTool(ToolBase):
             async with self.cog.session.get(url, headers=self.headers, timeout=timeout) as response:
                 response.raise_for_status()
                 data = await response.json()
-        except aiohttp.ClientError as error:
+        except (aiohttp.ClientError, TimeoutError) as error:
             log.warning(f"Opening {url}: {debug(error)}")
             return "<error>Failed to open URL</error>"
 

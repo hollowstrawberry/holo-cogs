@@ -73,7 +73,7 @@ class FinevoiceTool(ToolBase):
             async with self.cog.session.post(FINEVOICE_ENDPOINT, json=payload, headers=headers, timeout=timeout) as response:
                 response.raise_for_status()
                 data: dict = await response.json()
-        except aiohttp.ClientError:
+        except (aiohttp.ClientError, TimeoutError):
             log.exception("Failed to get finevoice response")
             return VOICE_ERROR
 
@@ -86,7 +86,7 @@ class FinevoiceTool(ToolBase):
             async with self.cog.session.get(voice_result_url, headers=headers, timeout=timeout) as response:
                 response.raise_for_status()
                 audio_data = await response.read()
-        except aiohttp.ClientError:
+        except (aiohttp.ClientError, TimeoutError):
             log.exception(f"Failed to download result from {voice_result_url}")
             return VOICE_ERROR
 
