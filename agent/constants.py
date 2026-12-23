@@ -63,6 +63,7 @@ RESPONSE_CLEANUP_PATTERNS = [
     #("JSON objects",      re.compile(r"{[^}]*?(image|file|action)[^}]*?}(?!\s*`{3,})", re.IGNORECASE), ""),
     ("Markdown image",    re.compile(r"!\[.*?\]\(.+?\.(?:jpe?g|png|gif|webp)(?:[&?].*?)?\)", re.IGNORECASE), ""),
     ("Closing XML",       re.compile(r"(?:\s*</(?:chat_message|content)>)+\s*$"), ""),
+    ("DSML tool calls",   re.compile(r"\s*</\｜DSML[^>]+>\s*", re.MULTILINE | re.IGNORECASE), ""),
     ("Leftover symbol",   re.compile(r"""\n[}'"\s\-]+$"""), ""),
     ("Leftover symbol 2", re.compile(r"""^[}'"\s\-]+\n"""), ""),
     #("Server emote",      re.compile(r"`?(?:&lt;|<)?(a?:\w+:\d{17,19})(?:&gt;|>)?`?"), r"<\1>"),
@@ -217,4 +218,6 @@ You must provide an emoji that will be sent as a reaction to the latest message.
 Pick the emoji that is most fitting.\
 """
 
-OPENROUTER_INVALID_MODEL_MESSAGE = "That is not a valid OpenRouter model! You may browse models [here](<https://openrouter.ai/discover>)."
+OPENROUTER_INVALID_MODEL_MESSAGE = (
+    "That is not a valid OpenRouter model! You may browse models [here](<https://openrouter.ai/discover>)."
+)
